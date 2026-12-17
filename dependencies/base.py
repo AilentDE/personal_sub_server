@@ -1,8 +1,17 @@
 from fastapi import HTTPException, Path, Header
 import hmac
-from hashlib import sha1
+import base64
+from hashlib import sha1, sha256
 from datetime import datetime, timedelta
 from config.setting import setting
+
+def asset_download_secret(user_id: str, parent_secret: str) -> str:
+    digest = hmac.new(
+        parent_secret.encode('utf-8'),
+        f'{user_id}:asset-download:v2'.encode('utf-8'),
+        sha256,
+    ).digest()
+    return base64.b64encode(digest).decode('ascii')
 
 def get_template(template_file:str='templates/sample_template.txt')->str:
     with open(template_file, 'r', encoding='utf-8') as template:
@@ -18,10 +27,10 @@ def check_hmac(
         x_iso_string: str = Header(..., description="request ISOString"),
         x_signature: str = Header(..., description="Signature from header")
         ):
-    key = setting.hmac_key
+    key = asset_download_secret(creator_id, setting.hmac_key)
     code = creator_id+'|'+x_iso_string
-    hmac_code = hmac.new(key.encode(), code.encode(), sha1).hexdigest()
-    if hmac_code != x_signature:
+    hmac_code = hmac.new(key.encode('utf-8'), code.encode('utf-8'), sha1).hexdigest()
+    if not hmac.compare_digest(hmac_code, x_signature):
         raise HTTPException(
             status_code=401,
             detail='validation failed.'
