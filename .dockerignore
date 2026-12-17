@@ -5,6 +5,7 @@ __pycache__/
 
 # Environments
 .env
+.env.*
 .venv
 env/
 venv/
@@ -16,4 +17,6 @@ venv.bak/
 .Dockerfile
 
 # git
+.git
+.github
 README.md

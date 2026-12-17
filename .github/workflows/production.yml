@@ -1,0 +1,69 @@
+name: Promote to production
+run-name: Promote dev run ${{ inputs.dev_run_id }} to production
+
+on:
+  workflow_dispatch:
+    inputs:
+      dev_run_id:
+        description: Approved dev run ID from the Lambda container summary
+        required: true
+        type: string
+
+concurrency:
+  group: lambda-release
+  cancel-in-progress: false
+
+jobs:
+  production:
+    if: >-
+      github.repository == 'alcyoneptis/clusters-ext-server' &&
+      github.ref == 'refs/heads/master'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    env:
+      DEV_FUNCTION: ${{ vars.DEV_LAMBDA_FUNCTION_NAME }}
+      PROD_FUNCTION: ${{ vars.PROD_LAMBDA_FUNCTION_NAME }}
+    steps:
+      - name: Check the approver and successful dev run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVER_ID: ${{ vars.PROD_APPROVER_ID }}
+          DEV_RUN_ID: ${{ inputs.dev_run_id }}
+        shell: bash
+        run: |
+          if [[ "$GITHUB_ACTOR_ID" != "${APPROVER_ID:?Set PROD_APPROVER_ID}" || "$GITHUB_TRIGGERING_ACTOR" != "$GITHUB_ACTOR" ]]; then
+            echo "Only the configured approver can promote a release." >&2
+            exit 1
+          fi
+          if [[ ! "$DEV_RUN_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Enter the numeric dev run ID from the release summary." >&2
+            exit 1
+          fi
+          if [[ ! "$DEV_FUNCTION" =~ ^[a-zA-Z0-9_-]+$ || ! "$PROD_FUNCTION" =~ ^[a-zA-Z0-9_-]+$ || "$DEV_FUNCTION" == "$PROD_FUNCTION" ]]; then
+            echo "Configure distinct dev and production Lambda names." >&2
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DEV_RUN_ID" |
+            jq -e '.path == ".github/workflows/lambda.yml" and .event == "workflow_dispatch"
+              and .head_branch == "master" and .conclusion == "success"' >/dev/null
+          gh run download "$DEV_RUN_ID" --repo "$GITHUB_REPOSITORY" --name tested-release --dir "$RUNNER_TEMP/release"
+          release="$RUNNER_TEMP/release/release.json"
+          jq -e '.function == env.DEV_FUNCTION and (.version | test("^[0-9]+[.][0-9]+[.][0-9]+$"))
+            and (.image | test("^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$"))
+            and (.platform == "linux/amd64" or .platform == "linux/arm64")' "$release" >/dev/null
+          jq -r '"VERSION=\(.version)","IMAGE=\(.image)","PLATFORM=\(.platform)"' "$release" >> "$GITHUB_ENV"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Assume the production role
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          aws-region: ${{ vars.AWS_REGION }}
+          role-to-assume: ${{ vars.PROD_AWS_ROLE_ARN }}
+          role-session-name: github-${{ github.run_id }}
+      - name: Verify dev and deploy its tested digest
+        run: bash .github/deploy.sh production
